@@ -27,7 +27,7 @@ async function generateCertificateBuffer(opts) {
   const fontSmall = await Jimp.loadFont(Jimp.FONT_SANS_16_WHITE);
 
   const boxX = 165;
-  const boxW = w - 330; // 570px kenglik (32px shrift sig'ishi uchun)
+  const boxW = w - 330; // 570px
 
   image.print(
     fontLarge,
@@ -104,7 +104,9 @@ async function generateCertificateBuffer(opts) {
     boxW
   );
 
-  return image.getBufferAsync(Jimp.MIME_PNG);
+  // JPEG (85% sifat) -> ~120 KB, Telegram ga bir zumda yuklanadi
+  image.quality(85);
+  return image.getBufferAsync(Jimp.MIME_JPEG);
 }
 
 module.exports = { generateCertificateBuffer };

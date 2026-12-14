@@ -32,6 +32,8 @@ const {
 
 const bot = new Telegraf(BOT_TOKEN);
 const draftStore = new Map();
+const rateLimitMap = new Map();
+const pinAttemptMap = new Map();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const UZ_MONTHS = [
@@ -53,8 +55,24 @@ function formatUzDate(dateInput) {
   return `${day}-${UZ_MONTHS[monthIdx]} ${year}-yil`;
 }
 
+// Markdown belgilaridan himoya (xavfsizlik)
+function escMd(str) {
+  return String(str || '').replace(/[_*`\[\]]/g, '\\$&');
+}
+
 bot.catch((err) => {
   console.error('Telegraf xatosi:', err.message);
+});
+
+// Anti-spam / Rate-limit middleware (1.2 soniya cooldown)
+bot.use(async (ctx, next) => {
+  if (ctx.from?.id && ctx.message) {
+    const now = Date.now();
+    const last = rateLimitMap.get(ctx.from.id) || 0;
+    if (now - last < 1200) return;
+    rateLimitMap.set(ctx.from.id, now);
+  }
+  return next();
 });
 
 registerAdmin(bot, formatUzDate);
@@ -67,12 +85,12 @@ const PROMPTS = [
   'Hozir hayotingizda kimdan eng ko‘p minnatdorsiz?'
 ];
 
-const MOODS = {
-  fire: '🔥 Motivatsiya',
-  heart: '🥹 Soginch',
-  target: '🎯 Maqsad',
-  laugh: '😂 Hazil'
-};
+const MOOD_LIST = [
+  '🔥 Motivatsiya',
+  '🥹 Soginch',
+  '🎯 Maqsad',
+  '😂 Hazil'
+];
 
 const MAIN_MENU = Markup.keyboard([
   ['✍️ Yangi kapsula', '📦 Kapsulalarim'],
@@ -96,8 +114,16 @@ async function checkSub(ctx) {
   }
 }
 
-function getDateKeyboard(settings) {
+// Bitta ekranda sana + ixtiyoriy sozlamalar (2 bosqichli tezkor oqim)
+function getCapsulePanelKeyboard(draft, settings) {
+  const titleLabel = draft.title ? `📝 ${draft.title.slice(0, 12)}` : '📝 Nom';
+  const pinLabel = draft.pin ? '🔐 PIN: Bor' : '🔐 PIN';
   const buttons = [
+    [
+      Markup.button.callback(`🎭 ${draft.mood}`, 'cycle_mood'),
+      Markup.button.callback(titleLabel, 'set_title'),
+      Markup.button.callback(pinLabel, 'set_pin')
+    ],
     [Markup.button.callback(PRESET_1_LABEL, 'date_p1')],
     [Markup.button.callback(PRESET_2_LABEL, 'date_p2')],
     [Markup.button.callback(PRESET_3_LABEL, 'date_p3')],
@@ -106,14 +132,27 @@ function getDateKeyboard(settings) {
   if (settings.test1Min) {
     buttons.push([Markup.button.callback('⚡️ 1 daqiqadan keyin (Test)', 'date_test1m')]);
   }
+  buttons.push([Markup.button.callback('❌ Bekor qilish', 'cancel_draft')]);
   return Markup.inlineKeyboard(buttons);
+}
+
+function getPanelText(draft) {
+  const titleLine = draft.title ? `📝 Nomi: *${escMd(draft.title)}*\n` : '';
+  const pinLine = draft.pin ? `🔐 PIN: *O‘rnatilgan*\n` : '';
+  return (
+    `📦 *Kapsulangiz tayyor!*\n\n` +
+    `🎭 Kayfiyat: *${draft.mood}*\n` +
+    titleLine +
+    pinLine +
+    `\n📅 *Ochilish sanasini tanlang* (yoki yuqoridan nom/PIN qo‘shing):`
+  );
 }
 
 bot.help((ctx) => {
   ctx.reply(
     `📖 *Botdan foydalanish qo‘llanmasi*\n\n` +
-    `• Matn, ovoz, rasm, video yoki dumaloq video yuboring — bot uni kelajakka muhrlaydi.\n` +
-    `• Xohlasangiz kapsulaga sarlavha va 4 xonali PIN-kod qo‘yishingiz mumkin.\n` +
+    `• Matn, ovoz, rasm, video yoki dumaloq video yuboring — darrov sanani tanlab muhrlang.\n` +
+    `• Xohlasangiz o‘sha oynaning o‘zida nom, kayfiyat va 4 xonali PIN-kod qo‘shishingiz mumkin.\n` +
     `• /my — Kutayotgan kapsulalaringiz ro‘yxati va o‘chirish.\n` +
     `• Guruhda /groupcapsule — do‘stlar bilan umumiy Yangi yil kapsulasi yaratish.`,
     { parse_mode: 'Markdown', ...MAIN_MENU }
@@ -163,7 +202,6 @@ bot.start(async (ctx) => {
   });
 });
 
-// Pastki doimiy menyu tugmalari
 bot.hears('✍️ Yangi kapsula', (ctx) => {
   if (ctx.chat.type !== 'private') return;
   draftStore.delete(ctx.from.id);
@@ -200,6 +238,12 @@ bot.action('get_prompt', async (ctx) => {
   await ctx.reply(`💡 *G‘oya:* ${q}\n\nJavobingizni matn yoki ovozli xabar qilib yuboring!`, {
     parse_mode: 'Markdown'
   });
+});
+
+bot.action('cancel_draft', async (ctx) => {
+  draftStore.delete(ctx.from.id);
+  await ctx.answerCbQuery('❌ Bekor qilindi');
+  await ctx.editMessageText('❌ Amaliyot bekor qilindi. Yangi kapsula uchun xabar yuboring.');
 });
 
 async function sendMyCapsules(ctx) {
@@ -241,8 +285,7 @@ bot.action('open_my', async (ctx) => {
 });
 
 bot.action(/^delcap_(.+)$/, async (ctx) => {
-  const capId = ctx.match[1];
-  const deleted = await Capsule.findOneAndDelete({ _id: capId, userId: ctx.from.id });
+  const deleted = await Capsule.findOneAndDelete({ _id: ctx.match[1], userId: ctx.from.id });
   if (deleted) {
     await ctx.answerCbQuery('🗑 Kapsula bekor qilindi.');
     await ctx.editMessageText('✅ Tanlangan kapsula o‘chirildi. Yana ko‘rish uchun /my bosing.');
@@ -254,7 +297,9 @@ bot.action(/^delcap_(.+)$/, async (ctx) => {
 bot.action(/^unlock_(.+)$/, async (ctx) => {
   draftStore.set(ctx.from.id, { step: 'unlock_pin', capId: ctx.match[1] });
   await ctx.answerCbQuery();
-  await ctx.reply('🔐 Kapsulani ochish uchun 4 xonali PIN-kodni kiriting:');
+  await ctx.reply('🔐 Kapsulani ochish uchun 4 xonali PIN-kodni kiriting:', {
+    ...Markup.inlineKeyboard([[Markup.button.callback('❌ Bekor qilish', 'cancel_draft')]])
+  });
 });
 
 bot.action(/^goal_done_(.+)$/, async (ctx) => {
@@ -273,7 +318,7 @@ bot.action(/^goal_next_(.+)$/, async (ctx) => {
   });
 });
 
-// Guruh kapsulasi (/groupcapsule, /tilak, /sealgroup)
+// Guruh kapsulasi
 bot.command('groupcapsule', async (ctx) => {
   if (ctx.chat.type === 'private') return ctx.reply('Bu buyruq faqat guruhlarda ishlaydi!');
 
@@ -303,7 +348,7 @@ bot.command('groupcapsule', async (ctx) => {
 
 bot.command('tilak', async (ctx) => {
   if (ctx.chat.type === 'private') return;
-  const text = ctx.message.text.replace(/^\/tilak(@\w+)?\s*/, '').trim();
+  const text = ctx.message.text.replace(/^\/tilak(@\w+)?\s*/, '').trim().slice(0, 200);
   if (!text) return ctx.reply('Misol: `/tilak 2027-yilda hammamizga omad!`', { parse_mode: 'Markdown' });
 
   const gc = await GroupCapsule.findOne({ chatId: ctx.chat.id, active: true });
@@ -315,7 +360,7 @@ bot.command('tilak', async (ctx) => {
   gc.wishes.push({ author, text });
   await gc.save();
 
-  ctx.reply(`✅ *${author}* ning tilagi guruh kapsulasiga qo‘shildi! (Jami: ${gc.wishes.length} ta)`, {
+  ctx.reply(`✅ *${escMd(author)}* ning tilagi guruh kapsulasiga qo‘shildi! (Jami: ${gc.wishes.length} ta)`, {
     parse_mode: 'Markdown'
   });
 });
@@ -325,7 +370,6 @@ bot.command('sealgroup', async (ctx) => {
   const gc = await GroupCapsule.findOne({ chatId: ctx.chat.id, active: true });
   if (!gc) return ctx.reply('Faol guruh kapsulasi yo‘q.');
 
-  // Faqat guruh admini yoki kapsulani ochgan foydalanuvchi muhrlay oladi
   let allowed = gc.creatorId === ctx.from.id;
   if (!allowed) {
     try {
@@ -393,7 +437,14 @@ bot.on(['text', 'voice', 'video_note', 'photo', 'video'], async (ctx) => {
 
   const existing = draftStore.get(ctx.from.id);
 
+  // PIN-kod bilan ochish (Brute-force himoyasi bilan: max 5 urinish -> 5 daqiqa blok)
   if (existing?.step === 'unlock_pin' && ctx.message.text) {
+    const attemptKey = `${ctx.from.id}_${existing.capId}`;
+    const info = pinAttemptMap.get(attemptKey) || { count: 0, lockedUntil: 0 };
+    if (Date.now() < info.lockedUntil) {
+      return ctx.reply('⏳ Juda ko‘p noto‘g‘ri urinish! 5 daqiqadan keyin qayta urinib ko‘ring.');
+    }
+
     const pinInput = ctx.message.text.trim();
     const cap = await Capsule.findById(existing.capId);
     if (!cap) {
@@ -401,8 +452,19 @@ bot.on(['text', 'voice', 'video_note', 'photo', 'video'], async (ctx) => {
       return ctx.reply('❌ Kapsula topilmadi.');
     }
     if (cap.pin !== pinInput) {
-      return ctx.reply('❌ PIN-kod noto‘g‘ri! Qayta urinib ko‘ring:');
+      info.count += 1;
+      if (info.count >= 5) {
+        info.lockedUntil = Date.now() + 5 * 60 * 1000;
+        info.count = 0;
+        pinAttemptMap.set(attemptKey, info);
+        draftStore.delete(ctx.from.id);
+        return ctx.reply('🚫 5 marta xato kiritildi. Xavfsizlik uchun 5 daqiqaga bloklandi.');
+      }
+      pinAttemptMap.set(attemptKey, info);
+      return ctx.reply(`❌ PIN-kod noto‘g‘ri! Qolgan urinish: ${5 - info.count}`);
     }
+
+    pinAttemptMap.delete(attemptKey);
     draftStore.delete(ctx.from.id);
     await deliverCapsuleContent(cap, ctx.from.id);
     cap.status = 'sent';
@@ -412,32 +474,29 @@ bot.on(['text', 'voice', 'video_note', 'photo', 'video'], async (ctx) => {
 
   if (existing?.step === 'awaiting_title' && ctx.message.text) {
     existing.title = ctx.message.text.trim().slice(0, 40);
-    existing.step = 'ask_pin';
+    existing.step = 'panel';
     draftStore.set(ctx.from.id, existing);
-    return ctx.reply(
-      `📝 Sarlavha: *${existing.title}*\n\n🔐 Kapsulani 4 xonali PIN-kod bilan himoyalaysizmi?`,
-      {
-        parse_mode: 'Markdown',
-        ...Markup.inlineKeyboard([
-          [Markup.button.callback('🔐 Ha, PIN qo‘yish', 'pin_yes')],
-          [Markup.button.callback('🔓 Yo‘q, PIN siz davom etish', 'pin_no')]
-        ])
-      }
-    );
+    const settings = await getSettings();
+    return ctx.reply(getPanelText(existing), {
+      parse_mode: 'Markdown',
+      ...getCapsulePanelKeyboard(existing, settings)
+    });
   }
 
   if (existing?.step === 'awaiting_pin' && ctx.message.text) {
     const pinText = ctx.message.text.trim();
     if (!/^\d{4}$/.test(pinText)) {
-      return ctx.reply('❗️ Faqat 4 ta raqam kiriting (masalan: `2027`).');
+      return ctx.reply('❗️ Faqat 4 ta raqam kiriting (masalan: `2027`):', {
+        ...Markup.inlineKeyboard([[Markup.button.callback('❌ Bekor qilish', 'cancel_draft')]])
+      });
     }
     existing.pin = pinText;
-    existing.step = 'awaiting_date';
+    existing.step = 'panel';
     draftStore.set(ctx.from.id, existing);
     const settings = await getSettings();
-    return ctx.reply('🔐 PIN-kod o‘rnatildi!\n\n📅 *Endi ochilish sanasini tanlang:*', {
+    return ctx.reply(getPanelText(existing), {
       parse_mode: 'Markdown',
-      ...getDateKeyboard(settings)
+      ...getCapsulePanelKeyboard(existing, settings)
     });
   }
 
@@ -445,12 +504,15 @@ bot.on(['text', 'voice', 'video_note', 'photo', 'video'], async (ctx) => {
     const match = ctx.message.text.trim().match(/^(\d{2})\.(\d{2})\.(\d{4})$/);
     if (!match) {
       return ctx.reply('❗️ Sanani to‘g‘ri formatda kiriting. Masalan: `15.08.2027`', {
-        parse_mode: 'Markdown'
+        parse_mode: 'Markdown',
+        ...Markup.inlineKeyboard([[Markup.button.callback('❌ Bekor qilish', 'cancel_draft')]])
       });
     }
     const targetDate = new Date(`${match[3]}-${match[2]}-${match[1]}T09:00:00+05:00`);
     if (Number.isNaN(targetDate.getTime()) || targetDate <= new Date()) {
-      return ctx.reply('❗️ Kelajakdagi sanani kiriting (bugundan keyingi kun).');
+      return ctx.reply('❗️ Kelajakdagi sanani kiriting (bugundan keyingi kun).', {
+        ...Markup.inlineKeyboard([[Markup.button.callback('❌ Bekor qilish', 'cancel_draft')]])
+      });
     }
     return saveCapsule(ctx, existing, targetDate);
   }
@@ -476,14 +538,16 @@ bot.on(['text', 'voice', 'video_note', 'photo', 'video'], async (ctx) => {
 
   const draft = {
     targetUserId: existing?.targetUserId || ctx.from.id,
-    mood: '🔥 Motivatsiya',
+    moodIdx: 0,
+    mood: MOOD_LIST[0],
     title: '',
-    pin: ''
+    pin: '',
+    step: 'panel'
   };
 
   if (ctx.message.text) {
     draft.type = 'text';
-    draft.content = ctx.message.text;
+    draft.content = ctx.message.text.slice(0, 4000);
   } else if (ctx.message.voice) {
     draft.type = 'voice';
     draft.content = ctx.message.voice.file_id;
@@ -494,29 +558,20 @@ bot.on(['text', 'voice', 'video_note', 'photo', 'video'], async (ctx) => {
     const bestPhoto = ctx.message.photo.at(-1);
     draft.type = 'photo';
     draft.content = bestPhoto.file_id;
-    draft.caption = ctx.message.caption || '';
+    draft.caption = (ctx.message.caption || '').slice(0, 1000);
   } else if (ctx.message.video) {
     draft.type = 'video';
     draft.content = ctx.message.video.file_id;
-    draft.caption = ctx.message.caption || '';
+    draft.caption = (ctx.message.caption || '').slice(0, 1000);
   } else {
     return;
   }
 
   draftStore.set(ctx.from.id, draft);
 
-  await ctx.reply('🎭 *Hozirgi kayfiyatingizni tanlang:*', {
+  await ctx.reply(getPanelText(draft), {
     parse_mode: 'Markdown',
-    ...Markup.inlineKeyboard([
-      [
-        Markup.button.callback(MOODS.fire, 'mood_fire'),
-        Markup.button.callback(MOODS.heart, 'mood_heart')
-      ],
-      [
-        Markup.button.callback(MOODS.target, 'mood_target'),
-        Markup.button.callback(MOODS.laugh, 'mood_laugh')
-      ]
-    ])
+    ...getCapsulePanelKeyboard(draft, settings)
   });
 });
 
@@ -530,62 +585,43 @@ bot.action('check_sub', async (ctx) => {
   }
 });
 
-bot.action(/^mood_(.+)$/, async (ctx) => {
+bot.action('cycle_mood', async (ctx) => {
   const draft = draftStore.get(ctx.from.id);
   if (!draft) return ctx.answerCbQuery('Avval xabar yuboring!', { show_alert: true });
 
-  draft.mood = MOODS[ctx.match[1]] || MOODS.fire;
-  draft.step = 'awaiting_title';
+  draft.moodIdx = ((draft.moodIdx || 0) + 1) % MOOD_LIST.length;
+  draft.mood = MOOD_LIST[draft.moodIdx];
   draftStore.set(ctx.from.id, draft);
 
-  await ctx.answerCbQuery();
-  await ctx.editMessageText(
-    `Kayfiyat: *${draft.mood}*\n\n📝 *Kapsulaga qisqa nom yozing* (masalan: _"2027 maqsadlarim"_)\nYoki o‘tkazib yuboring:`,
-    {
-      parse_mode: 'Markdown',
-      ...Markup.inlineKeyboard([[Markup.button.callback('⏭ O‘tkazib yuborish', 'skip_title')]])
-    }
-  );
-});
-
-bot.action('skip_title', async (ctx) => {
-  const draft = draftStore.get(ctx.from.id);
-  if (!draft) return ctx.answerCbQuery('Avval xabar yuboring!', { show_alert: true });
-
-  draft.title = '';
-  draft.step = 'ask_pin';
-  draftStore.set(ctx.from.id, draft);
-
-  await ctx.answerCbQuery();
-  await ctx.editMessageText('🔐 *Kapsulani 4 xonali PIN-kod bilan himoyalaysizmi?*', {
+  const settings = await getSettings();
+  await ctx.answerCbQuery(`Kayfiyat: ${draft.mood}`);
+  await ctx.editMessageText(getPanelText(draft), {
     parse_mode: 'Markdown',
-    ...Markup.inlineKeyboard([
-      [Markup.button.callback('🔐 Ha, PIN qo‘yish', 'pin_yes')],
-      [Markup.button.callback('🔓 Yo‘q, PIN siz davom etish', 'pin_no')]
-    ])
+    ...getCapsulePanelKeyboard(draft, settings)
   });
 });
 
-bot.action('pin_yes', async (ctx) => {
+bot.action('set_title', async (ctx) => {
+  const draft = draftStore.get(ctx.from.id);
+  if (!draft) return ctx.answerCbQuery('Avval xabar yuboring!', { show_alert: true });
+  draft.step = 'awaiting_title';
+  draftStore.set(ctx.from.id, draft);
+  await ctx.answerCbQuery();
+  await ctx.editMessageText('📝 *Kapsula uchun qisqa nom yozing* (masalan: _"2027 maqsadlarim"_):', {
+    parse_mode: 'Markdown',
+    ...Markup.inlineKeyboard([[Markup.button.callback('❌ Bekor qilish', 'cancel_draft')]])
+  });
+});
+
+bot.action('set_pin', async (ctx) => {
   const draft = draftStore.get(ctx.from.id);
   if (!draft) return ctx.answerCbQuery('Avval xabar yuboring!', { show_alert: true });
   draft.step = 'awaiting_pin';
   draftStore.set(ctx.from.id, draft);
   await ctx.answerCbQuery();
-  await ctx.editMessageText('🔢 *4 xonali PIN-kodni yozing* (masalan: `2027`):', { parse_mode: 'Markdown' });
-});
-
-bot.action('pin_no', async (ctx) => {
-  const draft = draftStore.get(ctx.from.id);
-  if (!draft) return ctx.answerCbQuery('Avval xabar yuboring!', { show_alert: true });
-  draft.pin = '';
-  draft.step = 'awaiting_date';
-  draftStore.set(ctx.from.id, draft);
-  const settings = await getSettings();
-  await ctx.answerCbQuery();
-  await ctx.editMessageText('📅 *Endi ochilish sanasini tanlang:*', {
+  await ctx.editMessageText('🔢 *4 xonali PIN-kod yozing* (masalan: `2027`):', {
     parse_mode: 'Markdown',
-    ...getDateKeyboard(settings)
+    ...Markup.inlineKeyboard([[Markup.button.callback('❌ Bekor qilish', 'cancel_draft')]])
   });
 });
 
@@ -600,7 +636,10 @@ bot.action(/^date_(.+)$/, async (ctx) => {
     await ctx.answerCbQuery();
     return ctx.editMessageText(
       '📅 Sanani `KK.OO.YYYY` formatida yozing (masalan: `01.09.2027`):',
-      { parse_mode: 'Markdown' }
+      {
+        parse_mode: 'Markdown',
+        ...Markup.inlineKeyboard([[Markup.button.callback('❌ Bekor qilish', 'cancel_draft')]])
+      }
     );
   }
 
@@ -635,13 +674,13 @@ async function saveCapsule(ctx, draft, targetDate, isEdit = false) {
     type: draft.type,
     content: draft.content,
     caption: draft.caption || '',
-    mood: draft.mood || '🔥 Motivatsiya',
+    mood: draft.mood || MOOD_LIST[0],
     deliverAt: targetDate
   });
   draftStore.delete(ctx.from.id);
 
   const formatted = formatUzDate(targetDate);
-  const titleLine = draft.title ? `📝 Nomi: *${draft.title}*\n` : '';
+  const titleLine = draft.title ? `📝 Nomi: *${escMd(draft.title)}*\n` : '';
   const pinLine = draft.pin ? `🔐 PIN-kod: *O‘rnatilgan*\n` : '';
 
   const text =
@@ -683,9 +722,9 @@ async function saveCapsule(ctx, draft, targetDate, isEdit = false) {
 async function deliverCapsuleContent(cap, recipient) {
   const createdStr = formatUzDate(cap.createdAt);
   const isGift = cap.targetUserId && cap.targetUserId !== cap.userId;
-  const titleLine = cap.title ? `\n📝 *${cap.title}*` : '';
+  const titleLine = cap.title ? `\n📝 *${escMd(cap.title)}*` : '';
   const header = isGift
-    ? `🎁 *${cap.senderName}* dan sizga _${createdStr}_ kuni qoldirilgan kapsula ochildi!${titleLine}\n🎭 Kayfiyat: ${cap.mood || ''}`
+    ? `🎁 *${escMd(cap.senderName)}* dan sizga _${createdStr}_ kuni qoldirilgan kapsula ochildi!${titleLine}\n🎭 Kayfiyat: ${cap.mood || ''}`
     : `⏳ *O‘tmishdan xabar!*${titleLine}\n_${createdStr}_ kuni (${cap.mood || ''}) kayfiyatida qoldirgan kapsulangiz ochildi:`;
 
   await bot.telegram.sendMessage(recipient, header, { parse_mode: 'Markdown' });
@@ -772,7 +811,7 @@ cron.schedule(
 
       for (const gc of dueGroups) {
         try {
-          const lines = gc.wishes.map((w, i) => `${i + 1}. *${w.author}:* ${w.text}`).join('\n');
+          const lines = gc.wishes.map((w, i) => `${i + 1}. *${escMd(w.author)}:* ${escMd(w.text)}`).join('\n');
           await bot.telegram.sendMessage(
             gc.chatId,
             `🎉 *2026-yil Guruh Kapsulasi ochildi!*\n\n${lines}`,
@@ -813,7 +852,7 @@ cron.schedule(
 async function startBot() {
   await connectDB();
   await bot.launch();
-  console.log('Time Capsule Bot v3.0 (Node 24 + MongoDB) ishga tushdi!');
+  console.log('Time Capsule Bot v3.1 (Tezkor UX + Xavfsizlik + JPEG Sertifikat) ishga tushdi!');
 }
 
 startBot();
