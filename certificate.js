@@ -1,0 +1,110 @@
+const path = require('path');
+const Jimp = require('jimp');
+
+const BG_PATH = path.join(__dirname, 'assets', 'cert-bg.png');
+
+function toAscii(str) {
+  return String(str || '')
+    .replace(/[‘’`ʻ]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[^\x20-\x7E]/g, '')
+    .trim();
+}
+
+function drawGoldLine(image, x1, x2, y) {
+  const gold = 0xe6c15aff;
+  for (let x = x1; x <= x2; x++) {
+    image.setPixelColor(gold, x, y);
+    image.setPixelColor(gold, x, y + 1);
+  }
+}
+
+async function generateCertificateBuffer(opts) {
+  const image = await Jimp.read(BG_PATH);
+  const w = image.bitmap.width; // 900
+
+  const fontLarge = await Jimp.loadFont(Jimp.FONT_SANS_32_WHITE);
+  const fontSmall = await Jimp.loadFont(Jimp.FONT_SANS_16_WHITE);
+
+  const boxX = 165;
+  const boxW = w - 330; // 570px kenglik (32px shrift sig'ishi uchun)
+
+  image.print(
+    fontLarge,
+    boxX,
+    370,
+    { text: 'TIME CAPSULE 2027', alignmentX: Jimp.HORIZONTAL_ALIGN_CENTER },
+    boxW
+  );
+
+  image.print(
+    fontLarge,
+    boxX,
+    415,
+    {
+      text: 'KAPSULA #' + toAscii(opts.capsuleNum),
+      alignmentX: Jimp.HORIZONTAL_ALIGN_CENTER
+    },
+    boxW
+  );
+
+  drawGoldLine(image, 270, 630, 468);
+
+  let y = 500;
+  if (opts.title) {
+    image.print(
+      fontLarge,
+      boxX,
+      y,
+      { text: '"' + toAscii(opts.title).slice(0, 22) + '"', alignmentX: Jimp.HORIZONTAL_ALIGN_CENTER },
+      boxW
+    );
+    y += 54;
+  }
+
+  const lines = [
+    'Egasi: ' + toAscii(opts.ownerName).slice(0, 20),
+    'Holat: ' + toAscii(opts.moodLabel),
+    'Sana: ' + toAscii(opts.deliverDate),
+    opts.isGift ? 'Turi: Dostga sovga' : 'Turi: Ozimga xat'
+  ];
+
+  for (const line of lines) {
+    image.print(
+      fontLarge,
+      boxX,
+      y,
+      { text: line, alignmentX: Jimp.HORIZONTAL_ALIGN_CENTER },
+      boxW
+    );
+    y += 50;
+  }
+
+  drawGoldLine(image, 320, 580, 775);
+
+  image.print(
+    fontSmall,
+    boxX,
+    805,
+    {
+      text: 'Belgilangan kungacha sir saqlanadi',
+      alignmentX: Jimp.HORIZONTAL_ALIGN_CENTER
+    },
+    boxW
+  );
+
+  image.print(
+    fontSmall,
+    boxX,
+    840,
+    {
+      text: '@' + toAscii(opts.botUsername || 'TimeCapsuleBot'),
+      alignmentX: Jimp.HORIZONTAL_ALIGN_CENTER
+    },
+    boxW
+  );
+
+  return image.getBufferAsync(Jimp.MIME_PNG);
+}
+
+module.exports = { generateCertificateBuffer };
