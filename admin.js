@@ -10,6 +10,22 @@ function isAdmin(userId) {
   return ids.includes(String(userId));
 }
 
+async function safeAnswerCb(ctx, text, extra) {
+  try {
+    await ctx.answerCbQuery(text, extra);
+  } catch {}
+}
+
+async function safeEditText(ctx, text, extra) {
+  try {
+    await ctx.editMessageText(text, extra);
+  } catch (err) {
+    if (!String(err.message).includes('message is not modified')) {
+      console.error('Admin editMessageText xatosi:', err.message);
+    }
+  }
+}
+
 function getAdminKeyboard(settings) {
   const testIcon = settings.test1Min ? '🟢' : '🔴';
   const chText = settings.channelId ? settings.channelId : 'O‘chirilgan';
@@ -45,18 +61,18 @@ function registerAdmin(bot, formatUzDate) {
   });
 
   bot.action('adm_back', async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return ctx.answerCbQuery();
+    if (!isAdmin(ctx.from.id)) return safeAnswerCb(ctx);
     adminState.delete(ctx.from.id);
     const settings = await getSettings();
-    await ctx.answerCbQuery();
-    await ctx.editMessageText('🛠 *Admin Panel*\nKerakli bo‘limni tanlang:', {
+    await safeAnswerCb(ctx);
+    await safeEditText(ctx, '🛠 *Admin Panel*\nKerakli bo‘limni tanlang:', {
       parse_mode: 'Markdown',
       ...getAdminKeyboard(settings)
     });
   });
 
   bot.action('adm_stats', async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return ctx.answerCbQuery();
+    if (!isAdmin(ctx.from.id)) return safeAnswerCb(ctx);
     const [usersCount, vipCount, totalCaps, pending, sent, failed, groupCount] = await Promise.all([
       User.countDocuments(),
       User.countDocuments({ isVip: true }),
@@ -67,8 +83,9 @@ function registerAdmin(bot, formatUzDate) {
       GroupCapsule.countDocuments()
     ]);
 
-    await ctx.answerCbQuery();
-    await ctx.editMessageText(
+    await safeAnswerCb(ctx);
+    await safeEditText(
+      ctx,
       `📊 *Bot Statistikasi (MongoDB)*\n\n` +
       `👥 Foydalanuvchilar: *${usersCount}* (VIP: *${vipCount}*)\n` +
       `📦 Jami kapsulalar: *${totalCaps}*\n` +
@@ -84,7 +101,7 @@ function registerAdmin(bot, formatUzDate) {
   });
 
   bot.action('adm_upcoming', async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return ctx.answerCbQuery();
+    if (!isAdmin(ctx.from.id)) return safeAnswerCb(ctx);
     const upcoming = await Capsule.find({ status: 'pending' })
       .sort({ deliverAt: 1 })
       .limit(8)
@@ -99,25 +116,25 @@ function registerAdmin(bot, formatUzDate) {
       });
     }
 
-    await ctx.answerCbQuery();
-    await ctx.editMessageText(text, {
+    await safeAnswerCb(ctx);
+    await safeEditText(ctx, text, {
       parse_mode: 'Markdown',
       ...Markup.inlineKeyboard([[Markup.button.callback('⬅️ Orqaga', 'adm_back')]])
     });
   });
 
   bot.action('adm_toggle_test', async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return ctx.answerCbQuery();
+    if (!isAdmin(ctx.from.id)) return safeAnswerCb(ctx);
     const settings = await getSettings();
     settings.test1Min = !settings.test1Min;
     await settings.save();
-    await ctx.answerCbQuery(settings.test1Min ? '🟢 1 daqiqalik test yoqildi' : '🔴 1 daqiqalik test o‘chirildi');
-    await ctx.editMessageReplyMarkup(getAdminKeyboard(settings).reply_markup);
+    await safeAnswerCb(ctx, settings.test1Min ? '🟢 1 daqiqalik test yoqildi' : '🔴 1 daqiqalik test o‘chirildi');
+    await ctx.editMessageReplyMarkup(getAdminKeyboard(settings).reply_markup).catch(() => {});
   });
 
   bot.action('adm_backup', async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return ctx.answerCbQuery();
-    await ctx.answerCbQuery('💾 Tayyorlanmoqda...');
+    if (!isAdmin(ctx.from.id)) return safeAnswerCb(ctx);
+    await safeAnswerCb(ctx, '💾 Tayyorlanmoqda...');
     const buf = await exportBackupBuffer();
     await ctx.replyWithDocument({
       source: buf,
@@ -126,10 +143,11 @@ function registerAdmin(bot, formatUzDate) {
   });
 
   bot.action('adm_broadcast', async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return ctx.answerCbQuery();
+    if (!isAdmin(ctx.from.id)) return safeAnswerCb(ctx);
     adminState.set(ctx.from.id, { mode: 'broadcast' });
-    await ctx.answerCbQuery();
-    await ctx.editMessageText(
+    await safeAnswerCb(ctx);
+    await safeEditText(
+      ctx,
       '📣 *Ommaviy xabar (Broadcast)*\n\nBarcha foydalanuvchilarga yuboriladigan xabarni (matn, rasm, video yoki ovoz) shu yerga yuboring:',
       {
         parse_mode: 'Markdown',
@@ -139,10 +157,11 @@ function registerAdmin(bot, formatUzDate) {
   });
 
   bot.action('adm_vip', async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return ctx.answerCbQuery();
+    if (!isAdmin(ctx.from.id)) return safeAnswerCb(ctx);
     adminState.set(ctx.from.id, { mode: 'vip' });
-    await ctx.answerCbQuery();
-    await ctx.editMessageText(
+    await safeAnswerCb(ctx);
+    await safeEditText(
+      ctx,
       '🎁 *VIP berish yoki olish*\n\nFoydalanuvchining Telegram ID raqamini yuboring:',
       {
         parse_mode: 'Markdown',
@@ -152,10 +171,11 @@ function registerAdmin(bot, formatUzDate) {
   });
 
   bot.action('adm_channel', async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return ctx.answerCbQuery();
+    if (!isAdmin(ctx.from.id)) return safeAnswerCb(ctx);
     adminState.set(ctx.from.id, { mode: 'channel' });
-    await ctx.answerCbQuery();
-    await ctx.editMessageText(
+    await safeAnswerCb(ctx);
+    await safeEditText(
+      ctx,
       '📢 *Majburiy obuna kanali*\n\nKanal username ni yuboring (masalan: `@kanalingiz`) yoki o‘chirish uchun `off` deb yozing:',
       {
         parse_mode: 'Markdown',
@@ -165,10 +185,11 @@ function registerAdmin(bot, formatUzDate) {
   });
 
   bot.action('adm_limit', async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return ctx.answerCbQuery();
+    if (!isAdmin(ctx.from.id)) return safeAnswerCb(ctx);
     adminState.set(ctx.from.id, { mode: 'limit' });
-    await ctx.answerCbQuery();
-    await ctx.editMessageText(
+    await safeAnswerCb(ctx);
+    await safeEditText(
+      ctx,
       '🔒 *Bepul kapsula limiti*\n\nYangi son kiriting (cheksiz qilish uchun `0` yozing):',
       {
         parse_mode: 'Markdown',
@@ -214,6 +235,9 @@ function registerAdmin(bot, formatUzDate) {
     if (state.mode === 'vip' && ctx.message?.text) {
       adminState.delete(ctx.from.id);
       const targetId = Number(ctx.message.text.trim());
+      if (!Number.isInteger(targetId) || targetId <= 0) {
+        return ctx.reply('❗️ Noto‘g‘ri Telegram ID! Faqat raqam kiriting.', getAdminKeyboard(settings));
+      }
       const user = await User.findOne({ telegramId: targetId });
       if (!user) {
         return ctx.reply('❌ Bunday ID li foydalanuvchi bazada topilmadi.', getAdminKeyboard(settings));
@@ -229,11 +253,18 @@ function registerAdmin(bot, formatUzDate) {
 
     if (state.mode === 'channel' && ctx.message?.text) {
       adminState.delete(ctx.from.id);
-      const val = ctx.message.text.trim();
-      settings.channelId = val.toLowerCase() === 'off' ? '' : val;
+      let val = ctx.message.text.trim();
+      if (val.toLowerCase() === 'off') {
+        settings.channelId = '';
+      } else {
+        if (!val.startsWith('@') && !/^-?\d+$/.test(val)) {
+          val = `@${val}`;
+        }
+        settings.channelId = val;
+      }
       await settings.save();
       return ctx.reply(
-        `✅ Kanal yangilandi: *${settings.channelId || 'O‘chirilgan'}*`,
+        `✅ Kanal yangilandi: \`${settings.channelId || 'O‘chirilgan'}\``,
         { parse_mode: 'Markdown', ...getAdminKeyboard(settings) }
       );
     }
@@ -241,8 +272,8 @@ function registerAdmin(bot, formatUzDate) {
     if (state.mode === 'limit' && ctx.message?.text) {
       adminState.delete(ctx.from.id);
       const num = Number(ctx.message.text.trim());
-      if (Number.isNaN(num) || num < 0) {
-        return ctx.reply('❗️ 0 yoki musbat son kiriting.', getAdminKeyboard(settings));
+      if (!Number.isInteger(num) || num < 0) {
+        return ctx.reply('❗️ 0 yoki musbat butun son kiriting.', getAdminKeyboard(settings));
       }
       settings.freeLimit = num;
       await settings.save();

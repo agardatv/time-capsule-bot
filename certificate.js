@@ -3,6 +3,15 @@ const Jimp = require('jimp');
 
 const BG_PATH = path.join(__dirname, 'assets', 'cert-bg.png');
 
+let fontLargePromise = null;
+let fontSmallPromise = null;
+
+function getFonts() {
+  if (!fontLargePromise) fontLargePromise = Jimp.loadFont(Jimp.FONT_SANS_32_WHITE);
+  if (!fontSmallPromise) fontSmallPromise = Jimp.loadFont(Jimp.FONT_SANS_16_WHITE);
+  return Promise.all([fontLargePromise, fontSmallPromise]);
+}
+
 function toAscii(str) {
   return String(str || '')
     .replace(/[‘’`ʻ]/g, "'")
@@ -20,11 +29,11 @@ function drawGoldLine(image, x1, x2, y) {
 }
 
 async function generateCertificateBuffer(opts) {
-  const image = await Jimp.read(BG_PATH);
+  const [image, [fontLarge, fontSmall]] = await Promise.all([
+    Jimp.read(BG_PATH),
+    getFonts()
+  ]);
   const w = image.bitmap.width; // 900
-
-  const fontLarge = await Jimp.loadFont(Jimp.FONT_SANS_32_WHITE);
-  const fontSmall = await Jimp.loadFont(Jimp.FONT_SANS_16_WHITE);
 
   const boxX = 165;
   const boxW = w - 330; // 570px
@@ -51,21 +60,26 @@ async function generateCertificateBuffer(opts) {
   drawGoldLine(image, 270, 630, 468);
 
   let y = 500;
-  if (opts.title) {
+  const cleanTitle = toAscii(opts.title).slice(0, 22);
+  if (cleanTitle) {
     image.print(
       fontLarge,
       boxX,
       y,
-      { text: '"' + toAscii(opts.title).slice(0, 22) + '"', alignmentX: Jimp.HORIZONTAL_ALIGN_CENTER },
+      { text: '"' + cleanTitle + '"', alignmentX: Jimp.HORIZONTAL_ALIGN_CENTER },
       boxW
     );
     y += 54;
   }
 
+  const cleanOwner = toAscii(opts.ownerName).slice(0, 20) || 'Foydalanuvchi';
+  const cleanMood = toAscii(opts.moodLabel) || 'Motivatsiya';
+  const cleanDate = toAscii(opts.deliverDate);
+
   const lines = [
-    'Egasi: ' + toAscii(opts.ownerName).slice(0, 20),
-    'Holat: ' + toAscii(opts.moodLabel),
-    'Sana: ' + toAscii(opts.deliverDate),
+    'Egasi: ' + cleanOwner,
+    'Holat: ' + cleanMood,
+    'Sana: ' + cleanDate,
     opts.isGift ? 'Turi: Dostga sovga' : 'Turi: Ozimga xat'
   ];
 
@@ -98,7 +112,7 @@ async function generateCertificateBuffer(opts) {
     boxX,
     840,
     {
-      text: '@' + toAscii(opts.botUsername || 'TimeCapsuleBot'),
+      text: '@' + (toAscii(opts.botUsername) || 'TimeCapsuleBot'),
       alignmentX: Jimp.HORIZONTAL_ALIGN_CENTER
     },
     boxW

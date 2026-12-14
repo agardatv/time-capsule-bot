@@ -60,7 +60,7 @@ async function connectDB() {
     console.error('❌ XATO: .env fayliga haqiqiy MONGO_URI ni kiriting!');
     process.exit(1);
   }
-  await mongoose.connect(uri);
+  await mongoose.connect(uri, { serverSelectionTimeoutMS: 10000 });
   console.log('✅ MongoDB ulandi');
 }
 
